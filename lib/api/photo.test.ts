@@ -23,7 +23,7 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './errors'
 import { PHOTO_PRESET } from './image'
-import { ensurePhotoDir, saveAvatar, savePhoto } from './photo'
+import { ensurePhotoDir, readPhoto, saveAvatar, savePhoto } from './photo'
 
 let dir: string
 const original = process.env.PHOTO_DIR
@@ -224,5 +224,143 @@ describe('savePhoto self-repair', () => {
 
     expect((err as ApiError).code).toBe('STORAGE_UNAVAILABLE')
     expect(await fs.readdir(dir)).toHaveLength(0)
+  })
+})
+
+// The restore that hands the directory back under the wrong owner hands the
+// files back the same way. A host-side `tar` of the photo volume stores them
+// as the host user, mode 0600, and under `cap_drop: ALL` root cannot read a
+// 0600 file it does not own — so every photo and avatar 404s while health
+// stays green. Real cross-owner files need CAP_CHOWN, which the runner lacks,
+// so "owned by someone else" is stood in for by mode 0000 (unreadable to us,
+// same EACCES) and the privileged lchown is stubbed to restore the owner bits.
+describe('ensurePhotoDir — files restored under another owner', () => {
+  async function unreadable(name: string): Promise<string> {
+    const file = path.join(dir, name)
+    await fs.writeFile(file, 'jpeg-bytes')
+    await fs.chmod(file, 0o000)
+    return file
+  }
+
+  /** lchown stand-in: "now we own it" means the 0600 owner bits apply to us. */
+  function stubLchown() {
+    return vi.spyOn(fs, 'lchown').mockImplementation(async (p) => {
+      await fs.chmod(p, 0o600)
+    })
+  }
+
+  afterEach(async () => {
+    // Let the outer cleanup delete whatever a test left unreadable.
+    for (const name of await fs.readdir(dir).catch(() => [] as string[])) {
+      await fs.chmod(path.join(dir, name), 0o600).catch(() => {})
+    }
+  })
+
+  it('takes ownership of unreadable files once, leaving readable ones alone', async () => {
+    const a = await unreadable('a.jpg')
+    const b = await unreadable('b.jpg')
+    await fs.writeFile(path.join(dir, 'ok.jpg'), 'fine')
+    const lchown = stubLchown()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await ensurePhotoDir()
+
+    const uid = process.getuid?.() ?? 0
+    const gid = process.getgid?.() ?? 0
+    expect(lchown).toHaveBeenCalledTimes(2)
+    expect(lchown).toHaveBeenCalledWith(a, uid, gid)
+    expect(lchown).toHaveBeenCalledWith(b, uid, gid)
+    await expect(fs.readFile(a, 'utf8')).resolves.toBe('jpeg-bytes')
+    // Ownership only: nothing is opened up to group/other.
+    expect((await fs.stat(a)).mode & 0o077).toBe(0)
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/took ownership of 2 file/))
+
+    // Startup-only: the 30s healthcheck must not rescan the directory.
+    await fs.chmod(a, 0o000)
+    await ensurePhotoDir()
+    expect(lchown).toHaveBeenCalledTimes(2)
+
+    lchown.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('never follows a symlink out of PHOTO_DIR', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'habithero-outside-'))
+    const target = path.join(outside, 'secret')
+    await fs.writeFile(target, 'x')
+    await fs.chmod(target, 0o000)
+    await fs.symlink(target, path.join(dir, 'link.jpg'))
+    const lchown = stubLchown()
+
+    await ensurePhotoDir()
+
+    expect(lchown).not.toHaveBeenCalled()
+    lchown.mockRestore()
+    await fs.chmod(target, 0o600)
+    await fs.rm(outside, { recursive: true, force: true })
+  })
+
+  it('logs and carries on when the chown is refused', async () => {
+    await unreadable('a.jpg')
+    const lchown = vi
+      .spyOn(fs, 'lchown')
+      .mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const status = await ensurePhotoDir()
+
+    expect(status.writable).toBe(true)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/1 file.*could not/))
+    lchown.mockRestore()
+    error.mockRestore()
+  })
+})
+
+describe('readPhoto', () => {
+  it('serves a restored file the serve route hits before any healthcheck ran', async () => {
+    await fs.writeFile(path.join(dir, 'p.jpg'), 'jpeg-bytes')
+    await fs.chmod(path.join(dir, 'p.jpg'), 0o000)
+    const lchown = vi.spyOn(fs, 'lchown').mockImplementation(async (p) => {
+      await fs.chmod(p, 0o600)
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const photo = await readPhoto('p.jpg')
+
+    expect(photo.data.toString()).toBe('jpeg-bytes')
+    expect(photo.contentType).toBe('image/jpeg')
+    // The permission failure is named in the log, not hidden behind a 404.
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/EACCES/))
+    lchown.mockRestore()
+    error.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('still answers a missing file with a quiet 404', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const err = await readPhoto('gone.jpg').catch((e: unknown) => e)
+
+    expect((err as ApiError).status).toBe(404)
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('keeps a permission failure a 404 to the client when repair cannot help', async () => {
+    await fs.writeFile(path.join(dir, 'p.jpg'), 'x')
+    await fs.chmod(path.join(dir, 'p.jpg'), 0o000)
+    const lchown = vi.spyOn(fs, 'lchown').mockRejectedValue(
+      Object.assign(new Error('EPERM'), { code: 'EPERM' }),
+    )
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const err = await readPhoto('p.jpg').catch((e: unknown) => e)
+
+    expect((err as ApiError).status).toBe(404)
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/EACCES/))
+    lchown.mockRestore()
+    error.mockRestore()
+    await fs.chmod(path.join(dir, 'p.jpg'), 0o600)
   })
 })

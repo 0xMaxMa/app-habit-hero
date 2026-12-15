@@ -65,9 +65,12 @@ services:
       # owned by the host user hands it back that way every single time. Root is
       # then left with r-x: uploads fail with EACCES while already-stored photos
       # keep serving, which reads as an app bug rather than a mount problem.
+      # A restore from a host-side archive is worse: the files come back 0600
+      # under the host user too, and then every photo and avatar 404s.
       #
       # A one-off `chown root:root` does not survive the next restore, so the
-      # app repairs the directory itself (lib/api/photo.ts → ensurePhotoDir),
+      # app repairs the directory itself, and once per start any files it
+      # cannot read (lib/api/photo.ts → ensurePhotoDir),
       # which is what `cap_add: [CHOWN]` above is for. Remove that capability
       # and nothing is unsafe — the app just stops being able to recover, and
       # /api/health reports the directory unwritable so the container goes
