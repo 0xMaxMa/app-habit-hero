@@ -158,8 +158,10 @@ export type PhotoDirStatus =
  * Taking ownership makes the app survive that round trip on its own; it needs
  * `cap_add: [CHOWN]` in app.yaml and degrades to reporting unwritable without.
  *
- * Only the directory is chowned, never its contents: existing photos are 0644
- * and stay readable whoever owns them.
+ * The files get the same treatment, once per process (see repairPhotoFiles):
+ * uploads are written 0644 and read fine whoever owns them, but a restore made
+ * from a host-side archive hands them back 0600 under the host user, and then
+ * every photo and avatar 404s. Only ownership changes — the mode is left alone.
  *
  * The check is access(W_OK) rather than a probe write — the healthcheck runs
  * every 30s and should not churn the family's photo directory. access() is
@@ -170,13 +172,86 @@ export type PhotoDirStatus =
  */
 export async function ensurePhotoDir(): Promise<PhotoDirStatus> {
   const dir = photoDir()
+  let status: PhotoDirStatus
   try {
     await fs.mkdir(dir, { recursive: true })
     await fs.access(dir, fsConstants.W_OK)
-    return { writable: true, dir, repaired: false }
+    status = { writable: true, dir, repaired: false }
   } catch (err) {
     const reason = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN'
-    return repairPhotoDir(dir, reason)
+    status = await repairPhotoDir(dir, reason)
+  }
+  await repairPhotoFilesOnce(dir)
+  return status
+}
+
+/** One file sweep per directory per process: the first healthcheck after
+ * start (or the first photo read, if a request beats it) pays for it, and the
+ * 30s healthcheck after that never rescans the family's photos. */
+const fileSweeps = new Map<string, Promise<void>>()
+
+function repairPhotoFilesOnce(dir: string): Promise<void> {
+  let sweep = fileSweeps.get(dir)
+  if (!sweep) {
+    sweep = repairPhotoFiles(dir).catch(() => {})
+    fileSweeps.set(dir, sweep)
+  }
+  return sweep
+}
+
+/**
+ * Take ownership of the stored files this process cannot read. Never throws:
+ * a refused chown is logged and the app carries on serving what it can.
+ *
+ * Only regular files directly inside PHOTO_DIR are considered — uploads are
+ * never nested. readdir's Dirent comes from lstat, so a symlink is never a
+ * "file" here, and lchown would not follow one even if it raced in.
+ */
+async function repairPhotoFiles(dir: string): Promise<void> {
+  const uid = process.getuid?.() ?? 0
+  const gid = process.getgid?.() ?? 0
+  let entries
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true })
+  } catch (err) {
+    console.error(
+      `[photo] cannot list PHOTO_DIR ${dir} to check file ownership: ${(err as NodeJS.ErrnoException).code}`,
+    )
+    return
+  }
+
+  let repaired = 0
+  let failed = 0
+  let lastError = ''
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const file = path.join(dir, entry.name)
+    try {
+      await fs.access(file, fsConstants.R_OK)
+      continue
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'EACCES' && code !== 'EPERM') continue
+    }
+    try {
+      await fs.lchown(file, uid, gid)
+      await fs.access(file, fsConstants.R_OK)
+      repaired++
+    } catch (err) {
+      failed++
+      lastError = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN'
+    }
+  }
+
+  if (repaired > 0) {
+    console.warn(
+      `[photo] took ownership of ${repaired} file(s) in PHOTO_DIR ${dir} that were unreadable (uid=${uid} gid=${gid})`,
+    )
+  }
+  if (failed > 0) {
+    console.error(
+      `[photo] ${failed} file(s) in PHOTO_DIR ${dir} are unreadable and could not be repaired (${lastError}); they will 404`,
+    )
   }
 }
 
@@ -253,12 +328,26 @@ export async function readPhoto(name: string): Promise<StoredPhoto> {
     throw badRequest('Invalid photo name')
   }
 
-  const filePath = path.join(photoDir(), filename)
+  const dir = photoDir()
+  const filePath = path.join(dir, filename)
+  const contentType = CONTENT_TYPES[path.extname(filename).toLowerCase()] ??
+    'application/octet-stream'
   try {
-    const data = await fs.readFile(filePath)
-    const contentType = CONTENT_TYPES[path.extname(filename).toLowerCase()] ??
-      'application/octet-stream'
-    return { data, contentType }
+    return { data: await fs.readFile(filePath), contentType }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    // A missing file is an ordinary 404. A file that exists but cannot be read
+    // is the volume, not the request — still a 404 to the client, but logged,
+    // because otherwise "every photo is broken" looks like missing data.
+    if (code !== 'EACCES' && code !== 'EPERM') throw notFound('Photo not found')
+    console.error(`[photo] cannot read ${filename} in PHOTO_DIR ${dir}: ${code}`)
+  }
+
+  // A request can land before the first healthcheck has swept the directory.
+  // The sweep is once-per-process, so this costs nothing after the first time.
+  await repairPhotoFilesOnce(dir)
+  try {
+    return { data: await fs.readFile(filePath), contentType }
   } catch {
     throw notFound('Photo not found')
   }
