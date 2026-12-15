@@ -28,6 +28,7 @@ import {
 } from '@/lib/api'
 import { inCurrentPeriod, pendingTodayChores } from '@/lib/api/today'
 import { prisma } from '@/lib/db'
+import { findUserByChannelRef } from '@/lib/channel-ref'
 import { systemClock } from '@/lib/clock'
 
 export const dynamic = 'force-dynamic'
@@ -61,7 +62,7 @@ export const POST = withHandler(async (req) => {
   if (childRef) {
     child =
       (await prisma.user.findUnique({ where: { id: childRef } })) ??
-      (await prisma.user.findUnique({ where: { channelUserRef: childRef } }))
+      (await findUserByChannelRef(childRef))
   } else if (actor.role === 'child') {
     child = await prisma.user.findUnique({ where: { id: actor.userId } })
   } else {
@@ -206,7 +207,7 @@ export const GET = withHandler(async (req) => {
   if (child) {
     const target =
       (await prisma.user.findUnique({ where: { id: child } })) ??
-      (await prisma.user.findUnique({ where: { channelUserRef: child } }))
+      (await findUserByChannelRef(child))
     if (!target || target.role !== 'child') {
       throw notFound('Child not found')
     }

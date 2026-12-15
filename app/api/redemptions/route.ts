@@ -27,6 +27,7 @@
 import { z } from 'zod'
 import type { RedemptionStatus, Reward } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { findUserByChannelRef } from '@/lib/channel-ref'
 import { systemClock, THAI_LOCAL_OFFSET_MS } from '@/lib/clock'
 import { periodStart, type PeriodUnit } from '@/lib/period'
 import {
@@ -161,7 +162,7 @@ async function resolveRedemptionTarget(
       // be wrongly treated as "redeeming as a sibling".
       const named =
         (await prisma.user.findUnique({ where: { id: requestedUser } })) ??
-        (await prisma.user.findUnique({ where: { channelUserRef: requestedUser } }))
+        (await findUserByChannelRef(requestedUser))
       if (!named || named.id !== actor.userId) {
         throw forbidden('เด็กแลกรางวัลได้เฉพาะของตัวเองเท่านั้น')
       }
@@ -175,7 +176,7 @@ async function resolveRedemptionTarget(
 
   const child =
     (await prisma.user.findUnique({ where: { id: requestedUser } })) ??
-    (await prisma.user.findUnique({ where: { channelUserRef: requestedUser } }))
+    (await findUserByChannelRef(requestedUser))
   if (!child) {
     throw notFound('ไม่พบสมาชิกคนนี้')
   }

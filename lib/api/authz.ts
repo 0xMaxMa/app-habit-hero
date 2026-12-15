@@ -15,6 +15,7 @@
 
 import type { Role } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { findUserByChannelRef } from '@/lib/channel-ref'
 import { getSessionUser } from '@/lib/auth'
 import { unauthorized, forbidden } from './errors'
 
@@ -47,9 +48,7 @@ export async function resolveActor(req: Request): Promise<Actor> {
       throw unauthorized('Missing x-actor-ref header')
     }
 
-    const user = await prisma.user.findUnique({
-      where: { channelUserRef: actorRef },
-    })
+    const user = await findUserByChannelRef(actorRef)
     if (!user) {
       // The channel user has not redeemed a link code yet (T18). Signal the
       // agent so it can prompt them to link, rather than a generic 401.

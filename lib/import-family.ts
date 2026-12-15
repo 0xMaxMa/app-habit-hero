@@ -363,7 +363,10 @@ export async function checkImportCollisions(
     .map((u) => u.channelUserRef)
     .filter((r): r is string => r !== null)
 
-  const [emailClashes, refClashes] = await Promise.all([
+  // A ref can be bound either as a user's primary channelUserRef or as an extra
+  // ChannelLink (lib/channel-ref.ts) — a clash with either would make the ref
+  // resolve to two users.
+  const [emailClashes, refClashes, linkClashes] = await Promise.all([
     emails.length > 0
       ? targetDb.user.findMany({ where: { email: { in: emails } }, select: { email: true } })
       : Promise.resolve([]),
@@ -373,11 +376,17 @@ export async function checkImportCollisions(
           select: { channelUserRef: true },
         })
       : Promise.resolve([]),
+    refs.length > 0
+      ? targetDb.channelLink.findMany({ where: { ref: { in: refs } }, select: { ref: true } })
+      : Promise.resolve([]),
   ])
 
   return {
     emails: emailClashes.map((u) => u.email as string),
-    channelUserRefs: refClashes.map((u) => u.channelUserRef as string),
+    channelUserRefs: [
+      ...refClashes.map((u) => u.channelUserRef as string),
+      ...linkClashes.map((l) => l.ref),
+    ],
   }
 }
 

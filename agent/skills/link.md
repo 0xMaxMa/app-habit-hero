@@ -18,6 +18,9 @@ body (JSON): { "code": "<link code>", "channel_user_ref": "<same ref>" }
 - Success → confirm they're linked, then retry whatever they originally wanted.
 - Invalid / already used / expired → tell them to ask a parent for a fresh code. A code
   works **once only**.
+- `409` → this channel identity is already linked to a different user; don't burn more
+  codes, ask a parent to check. (Linking the same person from a second channel is fine —
+  every linked channel keeps working.)
 
 Until linked, no other action works — ask for a code before doing anything else.
 

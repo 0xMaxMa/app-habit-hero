@@ -24,6 +24,7 @@ const APP_TABLES = [
   'user_progress',
   'rewards',
   'chores',
+  'channel_links',
   'users',
   'families',
 ] as const

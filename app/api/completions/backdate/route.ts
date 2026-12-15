@@ -39,6 +39,7 @@ import { inCurrentPeriod } from '@/lib/api/today'
 import { applyGamification } from '@/lib/api/gamification'
 import { xpForSubmission, deadlineForDueTime } from '@/lib/point-rules'
 import { prisma } from '@/lib/db'
+import { findUserByChannelRef } from '@/lib/channel-ref'
 import { systemClock, THAI_LOCAL_OFFSET_MS } from '@/lib/clock'
 
 export const dynamic = 'force-dynamic'
@@ -63,7 +64,7 @@ export const POST = withHandler(async (req) => {
 
   const child =
     (await prisma.user.findUnique({ where: { id: childRef } })) ??
-    (await prisma.user.findUnique({ where: { channelUserRef: childRef } }))
+    (await findUserByChannelRef(childRef))
   if (!child || child.role !== 'child') {
     throw notFound('Child not found')
   }
