@@ -28,6 +28,7 @@
 
 import { z } from 'zod'
 import { prisma } from '@/lib/db'
+import { findUserByChannelRef } from '@/lib/channel-ref'
 import {
   ok,
   withHandler,
@@ -88,7 +89,7 @@ export const POST = withHandler(async (req) => {
   // by ref (same resolution as POST /api/completions).
   const target =
     (await prisma.user.findUnique({ where: { id: user } })) ??
-    (await prisma.user.findUnique({ where: { channelUserRef: user } }))
+    (await findUserByChannelRef(user))
   if (!target) {
     throw notFound('ไม่พบสมาชิกคนนี้')
   }
@@ -177,7 +178,7 @@ export const GET = withHandler(async (req) => {
   if (child) {
     const target =
       (await prisma.user.findUnique({ where: { id: child } })) ??
-      (await prisma.user.findUnique({ where: { channelUserRef: child } }))
+      (await findUserByChannelRef(child))
     if (!target || target.role !== 'child') {
       throw notFound('ไม่พบเด็กคนนี้')
     }

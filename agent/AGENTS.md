@@ -70,6 +70,10 @@ HabitHero `User`.
    ```
 
 4. On success the ref is bound to that user. Retry the original action.
+   Linking is per channel identity and additive: the same person can link from
+   several channels (e.g. Telegram and LINE), each with its own code, and every
+   linked ref keeps working. A `409` means this ref already belongs to a different
+   user — don't retry with another code; tell them to check with a parent.
 5. If the code is invalid / already used / expired, the API returns an error — tell the
    user to ask a parent for a fresh code. A code works **once only**.
 

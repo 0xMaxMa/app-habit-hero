@@ -10,7 +10,10 @@ import { ApiError } from '@/lib/api/errors'
 
 // --- mocks -----------------------------------------------------------------
 vi.mock('@/lib/db', () => ({
-  prisma: { user: { findUnique: vi.fn() } },
+  prisma: {
+    user: { findUnique: vi.fn() },
+    channelLink: { findUnique: vi.fn() },
+  },
 }))
 vi.mock('@/lib/auth', () => ({
   getSessionUser: vi.fn(),
@@ -20,6 +23,7 @@ import { prisma } from '@/lib/db'
 import { getSessionUser } from '@/lib/auth'
 
 const findUnique = prisma.user.findUnique as unknown as ReturnType<typeof vi.fn>
+const findLink = prisma.channelLink.findUnique as unknown as ReturnType<typeof vi.fn>
 const mockSession = getSessionUser as unknown as ReturnType<typeof vi.fn>
 
 function agentReq(headers: Record<string, string>): Request {
@@ -61,8 +65,27 @@ describe('resolveActor — agent caller', () => {
     expect(findUnique).not.toHaveBeenCalled()
   })
 
+  it('resolves a ref linked as an extra channel (ChannelLink)', async () => {
+    findUnique.mockResolvedValue(null)
+    findLink.mockResolvedValue({
+      ref: 'line:U1',
+      user: { id: 'u1', role: 'parent', familyId: 'fam1' },
+    })
+
+    const actor = await resolveActor(
+      agentReq({ 'x-agent-token': 'secret-token', 'x-actor-ref': 'line:U1' }),
+    )
+
+    expect(actor).toEqual({ userId: 'u1', role: 'parent', familyId: 'fam1' })
+    expect(findLink).toHaveBeenCalledWith({
+      where: { ref: 'line:U1' },
+      include: { user: true },
+    })
+  })
+
   it('throws 401 UNLINKED for an unknown ref', async () => {
     findUnique.mockResolvedValue(null)
+    findLink.mockResolvedValue(null)
 
     const err = await resolveActor(
       agentReq({ 'x-agent-token': 'secret-token', 'x-actor-ref': 'chan-unknown' }),

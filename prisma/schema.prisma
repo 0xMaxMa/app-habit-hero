@@ -106,6 +106,10 @@ model User {
   family   Family @relation(fields: [familyId], references: [id], onDelete: Cascade)
 
   // channel-neutral caller id (was telegram_user_id), bound via linkCode.
+  // The FIRST identity a user links. Any further identity the same person links
+  // from another channel (Telegram + LINE, say) lands in `channelLinks` instead
+  // of overwriting this one — overwriting silently unlinked the other channel.
+  // Resolve a ref with lib/channel-ref.ts, never by this column alone.
   channelUserRef String? @unique @map("channel_user_ref")
   // one-time code the web issues; the agent redeems it once to bind the caller.
   linkCode       String? @unique @map("link_code")
@@ -126,6 +130,7 @@ model User {
   // Child login: 4-digit PIN, bcrypt-hashed. Null for parents / kids without a PIN.
   pinHash      String? @map("pin_hash")
 
+  channelLinks         ChannelLink[]
   progress             UserProgress?
   assignedChores       Chore[]            @relation("ChoreAssignee")
   completions          ChoreCompletion[]  @relation("CompletionCompleter")
@@ -269,6 +274,21 @@ model RewardRedemption {
   @@index([redeemedBy])
   @@index([status])
   @@map("reward_redemptions")
+}
+
+// Additional channel identities bound to a User beyond its primary
+// `channelUserRef`. A ref is globally unique across BOTH places (enforced by
+// POST /api/link), so it always resolves to exactly one user.
+model ChannelLink {
+  ref String @id
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("channel_links")
 }
 
 model UserProgress {
